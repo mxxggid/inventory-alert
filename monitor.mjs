@@ -8,8 +8,15 @@ const FEISHU = 'https://open.feishu.cn/open-apis';
 const LEMON = 'https://cloud.nhsoft.cn/agi/api/nhsoft.ama.ai.inventory.find';
 const BRANCH = 99;
 const PAGE_SIZE = 200;
+const CHECKED_AT = '最近成功检查时间';
+const DELIVERY = '通知状态';
 
 class Refused extends Error {}
+class NotConnected extends Error {}
+const PRECONNECT_ERRORS = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH',
+  'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT',
+]);
 
 async function request(url, { body, token, form = false } = {}) {
   let res;
@@ -24,7 +31,11 @@ async function request(url, { body, token, form = false } = {}) {
       signal: AbortSignal.timeout(20_000),
       redirect: 'error',
     });
-  } catch {
+  } catch (error) {
+    // Only classify known pre-connection failures as safe to retry.
+    if (PRECONNECT_ERRORS.has(error?.cause?.code)) {
+      throw new NotConnected('连接未建立');
+    }
     throw new Error('连接失败或请求超时');
   }
   try {
@@ -70,7 +81,7 @@ export class Feishu {
     return this.accessToken;
   }
 
-  async records() {
+  async tableEndpoint() {
     const url = new URL(this.config.feishuUrl);
     const [, kind, id] = url.pathname.split('/');
     if (url.protocol !== 'https:' || !url.hostname.endsWith('.feishu.cn') ||
@@ -85,7 +96,48 @@ export class Feishu {
       if (node?.obj_type !== 'bitable') throw new Error('该知识库节点不是多维表格');
       appToken = identifier(node.obj_token, '多维表格标识');
     }
-    const endpoint = `${FEISHU}/bitable/v1/apps/${appToken}/tables/${table}/records`;
+    return `${FEISHU}/bitable/v1/apps/${appToken}/tables/${table}`;
+  }
+
+  async setupFields() {
+    const endpoint = `${await this.tableEndpoint()}/fields`;
+    const token = await this.token();
+    const fields = new Map();
+    const seen = new Set();
+    let cursor;
+    do {
+      const query = new URLSearchParams({ page_size: '100' });
+      if (cursor) query.set('page_token', cursor);
+      const { data } = checked(await request(`${endpoint}?${query}`, { token }), '读取飞书字段');
+      if (!Array.isArray(data?.items) || typeof data.has_more !== 'boolean') {
+        throw new Error('飞书字段列表格式不正确');
+      }
+      for (const field of data.items) fields.set(field.field_name, field.type);
+      cursor = data.has_more ? identifier(data.page_token, '飞书字段分页标识') : null;
+      if (cursor && seen.has(cursor)) throw new Error('飞书字段分页标识重复');
+      seen.add(cursor);
+    } while (cursor);
+
+    for (const [name, type] of [[CHECKED_AT, 5], [DELIVERY, 1]]) {
+      if (fields.has(name) && fields.get(name) !== type) {
+        throw new Error(`飞书字段「${name}」已存在，字段类型不匹配`);
+      }
+    }
+    if (!fields.has(CHECKED_AT)) {
+      checked(await request(endpoint, { token, body: {
+        field_name: CHECKED_AT, type: 5,
+        property: { date_formatter: 'yyyy-MM-dd HH:mm', auto_fill: false },
+      } }), `创建飞书字段「${CHECKED_AT}」`);
+    }
+    if (!fields.has(DELIVERY)) {
+      checked(await request(endpoint, { token, body: { field_name: DELIVERY, type: 1 } }),
+        `创建飞书字段「${DELIVERY}」`);
+    }
+  }
+
+  async records() {
+    const endpoint = `${await this.tableEndpoint()}/records`;
+    const token = await this.token();
     const records = [];
     const seen = new Set();
     let cursor;
@@ -207,6 +259,9 @@ export async function checkRound(records, lookup, { state, send, onStatus, log =
     const limit = numeric(row['警戒库存']);
     const unit = cell(row['单位']);
     const members = [...new Set(cell(row['提醒成员']).split(/[\s,，;；、]+/).filter(Boolean))];
+    let status;
+    let checkedAt;
+    let delivery;
     try {
       if (!code || counts.get(code) !== 1 || !unit || !Number.isFinite(limit) || limit < 0) {
         throw new Error('配置无效，检查商品编码是否为空或重复、警戒值及单位');
@@ -214,17 +269,21 @@ export async function checkRound(records, lookup, { state, send, onStatus, log =
       const items = await lookup(code);
       if (!items.length) throw new Error('管理中心没有返回该商品的库存记录');
       const stock = compareStock(items, unit, limit);
-      onStatus?.(row, stock.low ? '报警' : '正常');
+      status = stock.low ? '报警' : '正常';
+      checkedAt = Date.now();
       const title = cell(row['商品名称']) || cell(items[0].item_name) || code;
       const message = `【库存预警】管理中心｜${title}（${code}）\n库存 ${stock.display}，低于警戒值 ${limit} ${unit}。请跟进补货。`;
       const prefix = `${code} ${title}：库存 ${stock.display}，警戒值 ${limit} ${unit}`;
       if (!stock.low) {
         state?.clear.run(code);
+        if (send) delivery = '无需通知';
         log(`${prefix}｜正常`);
         continue;
       }
-      if (state?.get.get(code)) {
-        log(`${prefix}｜持续低库存，跳过重复提醒`);
+      const previous = state?.get.get(code)?.status;
+      if (previous) {
+        delivery = previous === 'sent' ? '已发送' : '待确认';
+        log(`${prefix}｜${delivery === '待确认' ? '上次送达结果不明，请核对群消息' : '持续低库存，跳过重复提醒'}`);
         continue;
       }
       if (onStatus && !send) {
@@ -232,6 +291,7 @@ export async function checkRound(records, lookup, { state, send, onStatus, log =
         continue;
       }
       if (members.some(id => !/^[\w.@-]+$/.test(id) || id.toLowerCase() === '@all')) {
+        if (send) delivery = '提醒成员配置有误';
         throw new Error(`低库存，提醒成员需填写有效的企业微信成员 userid，或留空（库存 ${stock.display}，警戒值 ${limit} ${unit}）`);
       }
       if (!send) {
@@ -243,14 +303,22 @@ export async function checkRound(records, lookup, { state, send, onStatus, log =
       try {
         await send(message, members);
       } catch (error) {
-        if (error instanceof Refused) state.clear.run(code);
+        if (error instanceof Refused) {
+          state.clear.run(code);
+          delivery = '待重试';
+        } else {
+          delivery = '待确认';
+        }
         throw error;
       }
       state.sent.run(code);
+      delivery = '已发送';
       log(`${prefix}｜已发送`);
     } catch (error) {
       issues++;
       log(`${code || '空商品编码'}｜${error.message}`);
+    } finally {
+      if (status) onStatus?.(row, status, checkedAt, delivery);
     }
   }
   return issues;
@@ -269,7 +337,8 @@ function sender(webhook) {
     try {
       const text = mentioned_list.length ? { content, mentioned_list } : { content };
       result = await request(url, { body: { msgtype: 'text', text } });
-    } catch {
+    } catch (error) {
+      if (error instanceof NotConnected) throw new Refused('企微连接未建立，下轮可重试');
       throw new Error('企微发送结果未知，已暂停该商品的重复发送');
     } finally {
       nextAt = Date.now() + 3200;
@@ -285,14 +354,14 @@ function sender(webhook) {
 
 async function main() {
   const [mode, filename = 'settings.json', ...extra] = process.argv.slice(2);
-  if (!['--preview', '--sync-status', '--send-once', '--watch'].includes(mode) || extra.length) {
-    throw new Error('用法：node monitor.mjs --preview|--sync-status|--send-once|--watch [settings.json]');
+  if (!['--setup-fields', '--preview', '--sync-status', '--send-once', '--watch'].includes(mode) || extra.length) {
+    throw new Error('用法：node monitor.mjs --setup-fields|--preview|--sync-status|--send-once|--watch [settings.json]');
   }
   const config = JSON.parse(readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
   config.feishuSecret = process.env.FEISHU_APP_SECRET;
   const lemonToken = process.env.LEMON_AGI_TOKEN;
-  if (!config.feishuSecret?.trim() || !lemonToken?.trim()) {
-    throw new Error('请设置 FEISHU_APP_SECRET 和 LEMON_AGI_TOKEN');
+  if (!config.feishuSecret?.trim() || (mode !== '--setup-fields' && !lemonToken?.trim())) {
+    throw new Error('请设置 FEISHU_APP_SECRET，库存检查还需要 LEMON_AGI_TOKEN');
   }
   identifier(config.feishuAppId, '飞书 App ID');
   const seconds = config.intervalSeconds ?? 600;
@@ -300,6 +369,11 @@ async function main() {
     throw new Error('intervalSeconds 必须是 60 至 86400 的整数');
   }
   const feishu = new Feishu(config);
+  if (mode === '--setup-fields') {
+    await feishu.setupFields();
+    console.log('飞书「最近成功检查时间」和「通知状态」字段已就绪');
+    return;
+  }
   const send = ['--send-once', '--watch'].includes(mode)
     ? sender(process.env.WECOM_ALERT_WEBHOOK || 'about:blank') : undefined;
   const state = send ? new AlertState(resolve(dirname(filename), config.stateFile ?? 'data/alerts.sqlite')) : undefined;
@@ -310,16 +384,19 @@ async function main() {
         const { records, endpoint } = await feishu.records();
         const updates = [];
         let measured = 0;
-        const onStatus = mode === '--preview' ? undefined : (row, status) => {
+        const onStatus = mode === '--preview' ? undefined : (row, status, checkedAt, delivery) => {
           measured++;
-          if (cell(row['状态']) !== status) {
-            updates.push({ record_id: row.recordId, fields: { 状态: status } });
+          const fields = { [CHECKED_AT]: checkedAt };
+          if (cell(row['状态']) !== status) fields['状态'] = status;
+          if (delivery !== undefined && cell(row[DELIVERY]) !== delivery) {
+            fields[DELIVERY] = delivery;
           }
+          updates.push({ record_id: row.recordId, fields });
         };
         const issues = await checkRound(records, code => inventory(code, lemonToken), { send, state, onStatus });
         if (onStatus) {
           await feishu.updateStatuses(endpoint, updates);
-          console.log(`飞书状态：已检查 ${measured} 条，更新 ${updates.length} 条，${measured - updates.length} 条已有正确状态`);
+          console.log(`飞书状态：已检查 ${measured} 条，回写 ${updates.length} 条，发现 ${issues} 条异常`);
         }
         if (mode !== '--watch' && issues) process.exitCode = 1;
       } catch (error) {
