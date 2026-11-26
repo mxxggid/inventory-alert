@@ -1,0 +1,6 @@
+{
+  "feishuAppId": "cli_your_app_id",
+  "feishuUrl": "https://your-tenant.feishu.cn/wiki/your_node_token?table=your_table_id",
+  "intervalSeconds": 600,
+  "stateFile": "/var/lib/inventory-alert/alerts.sqlite"
+}
