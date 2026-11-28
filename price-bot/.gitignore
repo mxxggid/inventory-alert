@@ -1,0 +1,14 @@
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+.env
+credentials*
+*.dpapi
+*.pem
+*.key
+data/
+models/
+*.log
+*.npz
+*.zip

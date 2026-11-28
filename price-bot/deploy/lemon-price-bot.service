@@ -1,0 +1,29 @@
+[Unit]
+Description=Lemon product price query bot
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=lemon-price-bot
+StateDirectoryMode=0700
+WorkingDirectory=/opt/lemon-price-bot
+EnvironmentFile=/etc/lemon-price-bot/credentials.env
+Environment=PRICE_BOT_DATA=/var/lib/lemon-price-bot
+Environment=PRICE_BOT_MODELS=/opt/lemon-price-bot/models
+Environment=PRICE_BOT_PYTHON=/opt/lemon-price-bot/.venv/bin/python
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/inventory-alert-runtime/bin/node /opt/lemon-price-bot/src/main.mjs
+Restart=always
+RestartSec=15
+TimeoutStopSec=15
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

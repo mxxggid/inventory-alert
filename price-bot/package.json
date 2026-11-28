@@ -1,0 +1,15 @@
+{
+  "name": "lemon-price-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node src/main.mjs",
+    "sync": "node scripts/sync.mjs",
+    "test": "node --test test/*.test.mjs",
+    "models": "python3 scripts/download-models.py",
+    "health": "node scripts/health.mjs"
+  },
+  "dependencies": { "ws": "8.23.0" }
+}
