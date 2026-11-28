@@ -18,7 +18,13 @@ python3 -m venv .venv
 # Existing inventory-alert runtime installs only node, not npm. ws has no
 # required transitive dependencies; install from the lockfile and verify it.
 .venv/bin/python scripts/install-ws.py
-PRICE_BOT_MODELS="$dest/models" .venv/bin/python scripts/download-models.py
+if [[ -n "${MODEL_SEED:-}" ]]; then
+  install -d -m 755 "$dest/models"
+  cp -a "${MODEL_SEED:?}/." "$dest/models/"
+else
+  PRICE_BOT_MODELS="$dest/models" .venv/bin/python scripts/download-models.py
+fi
+PRICE_BOT_MODELS="$dest/models" .venv/bin/python scripts/verify-models.py
 "$node" --test test/*.test.mjs
 chmod -R a+rX "$dest"
 install -m 644 deploy/lemon-price-bot.service /etc/systemd/system/lemon-price-bot.service
