@@ -52,6 +52,12 @@ export async function createSemanticRetriever() {
       cache.set(query, ranking);
       return ranking;
     },
-    dispose() { process.removeListener('exit', cleanup); worker.kill(); },
+    async dispose() {
+      process.removeListener('exit', cleanup);
+      if (worker.exitCode !== null || worker.signalCode !== null) return;
+      const exited = new Promise(resolve => worker.once('exit', resolve));
+      worker.kill();
+      await exited;
+    },
   };
 }

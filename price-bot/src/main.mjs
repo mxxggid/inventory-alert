@@ -16,16 +16,20 @@ const call = createLemon(process.env.LEMON_AGI_TOKEN);
 const earliest = process.env.LEMON_EARLIEST_DATE || '2024-11-01';
 const log = (event, fields = {}) => console.log(JSON.stringify({ time: new Date().toISOString(), event, ...fields }));
 const state = { pid: process.pid, phase: 'starting', received: 0, repliesAccepted: 0, accessManagedBy: 'wecom' };
-let snapshot, engine, semantic, stopped = false, refreshing = false, heartbeat, refreshTimer, ws;
+let snapshot, engine, semantic, stopped = false, refreshing = false, loadingModel = false, heartbeat, refreshTimer, ws;
 const saveStatus = () => atomicJson(statusPath, { ...state, updated: new Date().toISOString() });
 const fingerprint = value => createHash('sha256').update(JSON.stringify(value.products)).digest('hex');
 async function activate(next) {
   const changed = !snapshot || fingerprint(next) !== fingerprint(snapshot);
   // The worker and engine must use the same product ordering/identities.
   if (changed) {
-    const replacement = await createSemanticRetriever();
-    semantic?.dispose();
-    semantic = replacement;
+    // Release the old ONNX sessions before loading another copy on 2GB hosts.
+    engine = null;
+    loadingModel = true;
+    try {
+      await semantic?.dispose();
+      semantic = await createSemanticRetriever();
+    } finally { loadingModel = false; }
   }
   snapshot = next;
   engine = createProductEngine(snapshot, () => Date.now(), query => semantic.search(query));
@@ -92,7 +96,7 @@ ws.on('message', async data => {
     if (frame.errcode !== 0) return stop('authentication_failed');
     authenticated = true; state.phase = 'authenticated'; log('authenticated'); await saveStatus();
     heartbeat = setInterval(() => {
-      if (!semantic.alive) return stop('semantic_worker_stopped');
+      if (!loadingModel && !semantic.alive) return stop('semantic_worker_stopped');
       if (Date.now() - lastPong > 95000) return stop('heartbeat_timeout');
       send('ping', 'ping_' + randomUUID());
     }, 30000);
@@ -126,7 +130,8 @@ ws.on('message', async data => {
     let content;
     try {
       const retailAge = Date.now() - Date.parse(snapshot.retail?.queriedAt || '');
-      if (key) content = await engine.handle(body.text?.content, key);
+      if (!engine) content = '商品数据正在更新，请稍后重新输入商品名称。';
+      else if (key) content = await engine.handle(body.text?.content, key);
       else content = '未识别到会话，请重新输入商品名称。';
       if (!Number.isFinite(retailAge) || retailAge > 30 * 60000) content += '\n提示：门店售价刷新延迟，上方售价以标注的查询时间为准。';
     } catch { content = '本次查询处理失败，请重新输入商品关键词。'; log('query_failed'); }
