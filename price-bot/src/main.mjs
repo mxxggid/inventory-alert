@@ -133,7 +133,7 @@ ws.on('message', async data => {
       if (!engine) content = '商品数据正在更新，请稍后重新输入商品名称。';
       else if (key) content = await engine.handle(body.text?.content, key);
       else content = '未识别到会话，请重新输入商品名称。';
-      if (!Number.isFinite(retailAge) || retailAge > 30 * 60000) content += '\n提示：门店售价刷新延迟，上方售价以标注的查询时间为准。';
+      if ((!Number.isFinite(retailAge) || retailAge > 30 * 60000) && /玉泉路(?:店)?售价：.*元\//.test(content)) content += '\n提示：门店售价刷新延迟，上方售价以标注的查询时间为准。';
     } catch { content = '本次查询处理失败，请重新输入商品关键词。'; log('query_failed'); }
     if (stopped || ws.readyState !== WebSocket.OPEN) return;
     pending.set(reqId, setTimeout(() => { pending.delete(reqId); log('reply_ack_timeout'); }, 8000));

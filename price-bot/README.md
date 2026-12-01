@@ -33,6 +33,8 @@ bash /path/to/price-bot/deploy/prepare.sh /path/to/price-bot
 
 服务器无法访问模型站点时，可从已验证的本地模型创建离线包，在模型目录的 `source.json` 中记录各文件 SHA256，再传到服务器。设置 `MODEL_SEED=/path/to/models` 后执行准备脚本，即可跳过在线模型下载；仍会核对固定版本和文件校验和。模型包和凭据不进入 GitHub。
 
+门店售价查询遇到乐檬返回的滚动保留期限制时，自动按服务端明确返回的最早可查询时间重试一次，并在本进程的后续批次复用；跨月边界再次变化时重新适配。不会将日期随意改成昨日，也不会静默缩短发货历史窗口。失败日志包含接口名称，便于定位。
+
 准备脚本只安装服务定义，不会启动机器人。将凭据按 `deploy/credentials.env.example` 写入 `/etc/lemon-price-bot/credentials.env`，文件权限设为 `600`。需要 `WECOM_BOT_ID`、`WECOM_BOT_SECRET`、`LEMON_AGI_TOKEN`。乐檬 token 应具有下面四个只读接口的访问能力，并且可查询管理中心 99 与玉泉路店 3。若已有库存预警的 token，仅复用该 token，不能复制其他应用密钥或整份配置。
 
 在启动前以 root 完成只读数据校验：
