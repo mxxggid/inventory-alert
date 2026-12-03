@@ -3,6 +3,11 @@ const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 const gradePattern = /\d+(?:a|j)(?![a-z])/g;
 const dateInShanghai = clock => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date(clock()));
 
+export function productQuery(text) {
+  return String(text || '').trim().replace(/^(?:请|帮我|我要|我想|查一下|查询|查找|搜索|查|搜)+/g, '')
+    .replace(/[，,、\s]*(?:成本价?|配店价|配送价|零售价|售价|价格|多少钱|多钱|价钱).*$/u, '').trim();
+}
+
 export function retailPriceForProduct(snapshot, product) {
   const retail = snapshot.retail;
   if (!retail || retail.branchNum !== 3) return null;
@@ -62,7 +67,10 @@ export function createProductEngine(snapshot, now = () => Date.now(), semanticSe
     const q = normalize(query);
     if (!q) return null;
     let semanticScores = null;
-    if (semanticSearch) {
+    // An older literal product identity takes priority over a newer semantic
+    // neighbour. Otherwise a named variety can be replaced by another variety.
+    const hasLiteral = [...products.values()].some(p => hasRequiredAttributes(query, [p.name, ...(p.aliases || [])]) && matchProductQuery(query, [p.name, ...(p.aliases || [])], p.code));
+    if (semanticSearch && !hasLiteral) {
       const ranking = (await semanticSearch(query)).filter(rank => {
         const p = products.get(rank.num);
         return p && hasRequiredAttributes(query, [p.name]);
@@ -155,7 +163,7 @@ export function createProductEngine(snapshot, now = () => Date.now(), semanticSe
     } else if (isConfirmation || /^[1-9]\d{0,2}$/.test(raw)) {
       return '没有待确认的候选，或候选已过期。请重新输入商品名称。';
     }
-    const query = raw.replace(/^(?:请|帮我|我要|我想|查一下|查询|查找|搜索|查|搜)+/g, '').replace(/(?:的)?(?:最新)?(?:配店价|配送价|价格|多少钱|什么价|多少元|多少|报价)[？?。！!]*$/g, '').trim();
+    const query = productQuery(raw).replace(/(?:的)?(?:最新)?(?:什么价|多少元|多少|报价)[？?。！!]*$/g, '').trim();
     const found = await find(query);
     if (!found) { sessions.delete(conversationKey); return `在${snapshot.startDate}至${snapshot.anchorDate}的已载入发货商品中，没有找到“${query || raw}”。请换简称或商品代码；这不代表完整商品档案中不存在该商品。` + footer; }
     sessions.set(conversationKey, found); return candidateText(found);

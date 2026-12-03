@@ -26,7 +26,8 @@ test('sync uses operation dates, advance-night audits, real prices and exact spe
   assert.equal(s.products[0].category, '测试分类'); assert.equal(s.prices[0].basicPrice, 75.76);
   assert.equal(s.retail.rows[0].code, '001'); assert.equal(s.retail.rows[0].price, 116);
   assert.equal(calls[0].body.date_type, '操作时间');
-  assert.equal(calls.find(c => c.ability.includes('out.order')).body.date_start, '2026-11-20');
+  assert.equal(s.startDate, '2026-10-29');
+  assert.equal(calls.find(c => c.ability.includes('out.order')).body.date_start, '2026-10-28');
 });
 test('truncation, missing documents and API permission failures fail whole refresh', async () => {
   const report = { total_count: 1, rows: [{ item_num: 1, item_code: '001', item_name: '测试品', out_amount: 1, bizday: '2026-11-27' }] };

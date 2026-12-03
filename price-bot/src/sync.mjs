@@ -66,7 +66,7 @@ export async function fetchRetail(call, nums, earliest = '2024-11-01', now = Dat
 }
 
 export async function buildSnapshot(call, { now = Date.now(), earliest = '2024-11-01', log = () => {} } = {}) {
-  const today = shanghaiDay(now), anchorDate = shiftDay(today, -1), startDate = shiftDay(anchorDate, -6);
+  const today = shanghaiDay(now), anchorDate = shiftDay(today, -1), startDate = shiftDay(anchorDate, -29);
   if (startDate < earliest) throw new Error('QUERY_START_BEFORE_ALLOWED_DATE');
   const report = await call('nhsoft.report.ai.purchasegrossanalysis.find', {
     bizday_start: startDate, bizday_end: anchorDate, branch_nums: [99], summary_types: ['item', 'bizday'],
